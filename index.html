@@ -155,6 +155,7 @@
   .btn:hover:not(:disabled){background:#d4f570;transform:translateY(-1px);}
   .btn:disabled{opacity:0.5;cursor:not-allowed;}
   .btn.secondary{background:var(--surface2);color:var(--text);border:1px solid var(--border);}
+  .btn.secondary:hover:not(:disabled){background:var(--border);color:var(--text);}
   /* Tlačítko v hlavičce sekce — otevírá zadávací dialog, nemá být na šířku. */
   .btn.uzky{width:auto;padding:8px 18px;margin-top:0;white-space:nowrap;}
   .btn.danger-btn{background:transparent;color:var(--red);border:1px solid rgba(248,113,113,0.3);margin-top:6px;}
@@ -165,6 +166,13 @@
   .edit-btn:hover,.skryt-btn:hover{color:var(--accent2);background:rgba(96,200,240,0.1);}
   .skryt-btn{font-size:12px;}
   .row2{display:flex;gap:8px;} .row2 .field{flex:1;}
+  /* Rozdělení nákupu do víc kategorií: kategorie + částka + křížek, pod tím poznámka. */
+  .cast{display:grid;grid-template-columns:minmax(0,1fr) 96px 30px;gap:6px;align-items:center;
+    padding:8px;margin-bottom:8px;border:1px solid var(--border);border-radius:8px;}
+  .cast .cast-poznamka{grid-column:1 / 3;}
+  .cast .cast-castka{text-align:right;}
+  .cast-zbytek{font-size:11px;font-family:'DM Mono',monospace;color:var(--muted);margin:2px 0 8px;line-height:1.6;}
+  .cast-zbytek.chyba{color:var(--red);}
   .amount-positive{color:var(--green);font-weight:600;font-family:'DM Mono',monospace;}
   .amount-negative{color:var(--red);font-weight:600;font-family:'DM Mono',monospace;}
   .mono{font-family:'DM Mono',monospace;}
@@ -923,9 +931,14 @@
         </div>
         <div class="row2">
           <div class="field"><label>Datum</label><input id="z-datum" type="date"></div>
-          <div class="field"><label>Částka (Kč)</label><input id="z-castka" type="number" placeholder="0" min="0" step="0.01"></div>
+          <div class="field"><label>Částka (Kč)</label><input id="z-castka" type="number" placeholder="0" min="0" step="0.01" oninput="prepocetCasti()"></div>
         </div>
-        <div class="field"><label>Kategorie</label><select id="z-kategorie" onchange="navrhniPravidelnou()"><option value="">— vybrat —</option></select></div>
+        <div class="field"><label>Kategorie</label><select id="z-kategorie" onchange="navrhniPravidelnou();prepocetCasti()"><option value="">— vybrat —</option></select></div>
+        <div class="field" id="z-rozdeleni">
+          <div id="z-casti"></div>
+          <div class="cast-zbytek" id="z-zbytek" aria-live="polite" style="display:none"></div>
+          <button type="button" class="btn secondary" id="btn-rozdelit" style="margin-top:0" onclick="pridejCast()">+ Rozdělit do dalších kategorií</button>
+        </div>
         <div class="field"><label>Kde / U koho</label><input id="z-kde" type="text" placeholder="např. Albert, Shell…" onchange="navrhniPravidelnou()"></div>
         <div class="field"><label>Poznámka</label><textarea id="z-poznamka" placeholder="volitelná poznámka"></textarea></div>
         <div class="field"><label>Peněženka</label><select id="z-penezenka"><option value="">— vybrat —</option></select></div>
@@ -3771,11 +3784,63 @@ function renderOsnova(){
   updateOsnovaForm();
 }
 
+// --- ROZDĚLENÍ NÁKUPU ---
+// Jedna účtenka, víc kategorií (v Penny jídlo i drogerie). „Částka“ je celá
+// účtenka, části se z ní odečítají a na hlavní kategorii zbyde zbytek. Uloží se
+// jako samostatné záznamy, takže součty, Rok ani zůstatky o ničem nemusí vědět.
+// Počítá se v haléřích, ať se 0,1 + 0,2 nerozejde s účtenkou.
+function halere(v){return Math.round((parseFloat(v)||0)*100);}
+function castiRadky(){return [...document.querySelectorAll('#z-casti .cast')];}
+function pridejCast(){
+  const d=document.createElement('div');
+  d.className='cast';
+  d.innerHTML=`<select class="cast-kategorie" aria-label="Kategorie části" onchange="prepocetCasti()"><option value="">— kategorie —</option>${buildCatOptions()}</select>
+    <input class="cast-castka" type="number" aria-label="Částka části" placeholder="Kč" min="0" step="0.01" oninput="prepocetCasti()">
+    <button type="button" class="del-btn" title="Odebrat část" aria-label="Odebrat část" onclick="this.closest('.cast').remove();prepocetCasti()">✕</button>
+    <input class="cast-poznamka" type="text" aria-label="Poznámka k části" placeholder="poznámka (volitelná)">`;
+  document.getElementById('z-casti').appendChild(d);
+  prepocetCasti();
+  d.querySelector('.cast-kategorie').focus();
+}
+function zrusCasti(){document.getElementById('z-casti').innerHTML='';prepocetCasti();}
+// Vrátí {casti, zbytek, chyba}. Úplně prázdný řádek se přeskočí.
+function ctiCasti(){
+  const casti=[];let chyba='';
+  for(const r of castiRadky()){
+    const kat=parseInt(r.querySelector('.cast-kategorie').value)||null;
+    const pole=r.querySelector('.cast-castka'), h=halere(pole.value);
+    const poznamka=r.querySelector('.cast-poznamka').value.trim()||null;
+    if(!kat&&!pole.value&&!poznamka&&!pole.validity.badInput)continue;
+    if(h<=0)chyba=chyba||'U každé části vyplňte kladnou částku';
+    else if(!kat)chyba=chyba||'U každé části vyberte kategorii';
+    casti.push({kategorie_id:kat,castka:h/100,poznamka,h});
+  }
+  const zbytek=halere(document.getElementById('z-castka').value)-casti.reduce((a,c)=>a+c.h,0);
+  if(casti.length&&zbytek<=0)chyba='Části musí dát dohromady méně než celá částka';
+  return {casti,zbytek:zbytek/100,chyba};
+}
+function prepocetCasti(){
+  const el=document.getElementById('z-zbytek'), je=castiRadky().length>0;
+  el.style.display=je?'':'none';
+  document.getElementById('btn-rozdelit').textContent=je?'+ Další část':'+ Rozdělit do dalších kategorií';
+  if(!je)return;
+  const {zbytek}=ctiCasti();
+  const kc=zbytek.toLocaleString('cs-CZ',{maximumFractionDigits:2})+' Kč';
+  const kat=parseInt(document.getElementById('z-kategorie').value)||null;
+  const zadano=halere(document.getElementById('z-castka').value)>0;
+  el.classList.toggle('chyba',zadano&&zbytek<=0);
+  el.textContent=!zadano?'Do pole Částka napište celou účtenku.'
+    :zbytek<=0?`Části přesahují celou částku, zbývá ${kc}.`
+    :`Zbytek ${kc} → ${kat?catName(kat):'hlavní kategorie (nevybraná)'}`;
+}
+
 // --- ZÁZNAMY CRUD ---
 async function saveZaznam(){
   const castka=parseFloat(document.getElementById('z-castka').value);
   const datum=document.getElementById('z-datum').value;
   if(!castka||!datum){toast('Vyplňte alespoň částku a datum',true);return;}
+  const {casti,zbytek,chyba}=ctiCasti();
+  if(chyba){toast(chyba,true);return;}
   setBtn('btn-zaznam',true);syncSt('syncing');
   try{
     const row={typ:document.getElementById('z-typ').value,
@@ -3785,16 +3850,30 @@ async function saveZaznam(){
       kde:document.getElementById('z-kde').value.trim()||null,
       poznamka:document.getElementById('z-poznamka').value.trim()||null,
       pravidelna:document.getElementById('z-pravidelna').checked};
+    if(casti.length)row.castka=zbytek;
+    const dalsi=casti.map(c=>({...row,castka:c.castka,kategorie_id:c.kategorie_id,poznamka:c.poznamka}));
     if(editingZaznamId){
-      await api('zaznamy','PATCH',row,`id=eq.${editingZaznamId}`);
+      // Nejdřív přibydou části, pak se zmenší původní záznam. Když zmenšení
+      // selže, části se zase smažou — jinak by se nákup počítal dvakrát.
+      const nove=dalsi.length?await api('zaznamy','POST',dalsi):[];
+      try{await api('zaznamy','PATCH',row,`id=eq.${editingZaznamId}`);}
+      catch(e){
+        if(nove.length)try{await api('zaznamy','DELETE',null,`id=in.(${nove.map(z=>z.id).join(',')})`);}
+        catch(e2){zaznamy.unshift(...nove);zrusCasti();render();
+          throw new Error('původní záznam se nezmenšil a části už jsou zapsané, zkontrolujte je v Záznamech');}
+        throw e;
+      }
+      zaznamy.unshift(...nove);
       const idx=zaznamy.findIndex(z=>z.id===editingZaznamId);
       if(idx>=0)zaznamy[idx]={...zaznamy[idx],...row};
-      toast('Záznam upraven ✓');syncSt('ok');render();zavriDlg('dlg-zaznam');
+      toast(nove.length?`Rozděleno na ${polozek(nove.length+1)} ✓`:'Záznam upraven ✓');syncSt('ok');render();zavriDlg('dlg-zaznam');
     }else{
-      const res=await api('zaznamy','POST',row);
-      zaznamy.unshift(res[0]);
+      // Pole řádků zapíše PostgREST celé, nebo vůbec.
+      const res=await api('zaznamy','POST',dalsi.length?[row,...dalsi]:row);
+      zaznamy.unshift(...res);
       ['z-kde','z-poznamka','z-castka'].forEach(id=>document.getElementById(id).value='');
-      toast('Záznam přidán ✓');syncSt('ok');render();
+      zrusCasti();
+      toast(dalsi.length?`Přidáno, ${polozek(res.length)} ✓`:'Záznam přidán ✓');syncSt('ok');render();
       setBtn('btn-zaznam',false,'+ Přidat');
     }
   }catch(e){toast('Chyba: '+e.message,true);syncSt('error');setBtn('btn-zaznam',false,editingZaznamId?'Uložit změny':'+ Přidat');}
@@ -3831,6 +3910,10 @@ async function savePrevod(){
 function editZaznam(id){
   const z=zaznamy.find(z=>z.id===id);if(!z)return;
   editingZaznamId=id;
+  zrusCasti();
+  // Noha převodu má protějšek na stejnou částku a řádek z Plánu na rok patří
+  // své položce; rozdělením by se to rozešlo.
+  document.getElementById('z-rozdeleni').style.display=jePrevod(z)||z.plan_polozka_id?'none':'';
   document.getElementById('z-typ').value=z.typ;updateCategorySelect();
   document.getElementById('z-polozka').value=jePlan(z)?'plan':'skutecnost';
   setTimeout(()=>{
@@ -3851,6 +3934,8 @@ function editZaznam(id){
 }
 function cancelEditZaznam(){
   editingZaznamId=null;
+  zrusCasti();
+  document.getElementById('z-rozdeleni').style.display='';
   ['z-kde','z-poznamka','z-castka'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('z-pravidelna').checked=false;
   document.getElementById('z-datum').value=dnes();

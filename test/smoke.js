@@ -2478,6 +2478,55 @@ check('režim fondů má zase vklad',await pg.isVisible('#fd-vklad')&&!(await pg
 await pg.evaluate(()=>{zavriDlg();zavazky=zavazky.filter(z=>z.nazev!=='Kuchyň');render();showTab('prehled');});
 
 
+console.log('\n== rozdělení nákupu do kategorií ==');
+const casti=()=>calls.filter(c=>c.url.includes('/zaznamy')&&c.method!=='GET');
+await pg.evaluate(()=>{zavriDlg();showTab('zaznamy');otevriDlg('dlg-zaznam','z-castka');}); await pg.waitForTimeout(150);
+await pg.fill('#z-castka','500.30'); await pg.fill('#z-datum',d(16)); await pg.fill('#z-kde','Penny');
+await pg.selectOption('#z-kategorie','91'); await pg.selectOption('#z-penezenka','1');
+await pg.click('#btn-rozdelit');
+await pg.selectOption('.cast-kategorie','23'); await pg.fill('.cast-castka','120.10'); await pg.fill('.cast-poznamka','TP');
+check('ukáže zbytek na hlavní kategorii',/380,2 Kč → Jídlo & <b>pití<\/b> › Albert/.test(txt(await pg.textContent('#z-zbytek'))),await pg.textContent('#z-zbytek'));
+await pg.click('#btn-rozdelit');      // prázdný řádek se má přeskočit
+calls.length=0;
+await pg.click('#btn-zaznam'); await pg.waitForTimeout(500);
+let rz=casti(), rb=rz.length?JSON.parse(rz[0].body):null;
+check('uloží se jedním POSTem dva záznamy',rz.length===1&&rz[0].method==='POST'&&Array.isArray(rb)&&rb.length===2,JSON.stringify(rz));
+check('částky dají celou účtenku a sedí kategorie',rb[0].castka===380.2&&rb[0].kategorie_id===91&&rb[1].castka===120.1&&rb[1].kategorie_id===23&&rb[1].poznamka==='TP',JSON.stringify(rb));
+check('část přebírá datum, obchod i peněženku',['datum','kde','penezenka_id','typ','typ_polozky'].every(k=>rb[0][k]===rb[1][k])&&rb[1].kde==='Penny');
+check('po uložení části zmizí',(await pg.locator('.cast').count())===0&&!(await pg.isVisible('#z-zbytek')));
+// Chybné rozdělení se neuloží.
+await pg.fill('#z-castka','100'); await pg.click('#btn-rozdelit'); await pg.fill('.cast-castka','40');
+calls.length=0; await pg.click('#btn-zaznam'); await pg.waitForTimeout(200);
+check('část bez kategorie neprojde',casti().length===0);
+await pg.selectOption('.cast-kategorie','23'); await pg.fill('.cast-castka','100');
+await pg.click('#btn-zaznam'); await pg.waitForTimeout(200);
+check('části přes celou částku neprojdou',casti().length===0&&await pg.evaluate(()=>document.getElementById('z-zbytek').classList.contains('chyba')));
+await pg.click('.cast .del-btn');
+check('křížek část odebere',(await pg.locator('.cast').count())===0);
+// Zpětné rozdělení už zapsaného záznamu.
+const rzId=await pg.evaluate(()=>{zavriDlg();const z=zaznamy.find(z=>z.kde==='Penny'&&Number(z.castka)===380.2);editZaznam(z.id);return z.id;});
+await pg.waitForTimeout(150);
+await pg.click('#btn-rozdelit'); await pg.selectOption('.cast-kategorie','23'); await pg.fill('.cast-castka','80.20');
+calls.length=0; await pg.click('#btn-zaznam'); await pg.waitForTimeout(500);
+rz=casti();
+check('editace: nejdřív přibudou části, pak se zmenší původní',rz.map(c=>c.method).join()==='POST,PATCH'
+  &&JSON.parse(rz[0].body)[0].castka===80.2&&JSON.parse(rz[1].body).castka===300&&rz[1].url.includes('id=eq.'+rzId),JSON.stringify(rz));
+check('editace: v paměti sedí součet',await pg.evaluate(()=>Math.round(zaznamy.filter(z=>z.kde==='Penny').reduce((a,z)=>a+Number(z.castka)*100,0))===50030));
+// Selže-li zmenšení původního záznamu, nesmí části zůstat navíc.
+await pg.evaluate(id=>{window.__api=api;const puv=api;api=async(t,m,...x)=>{if(m==='PATCH')throw new Error('výpadek');return puv(t,m,...x);};editZaznam(id);},rzId);
+await pg.waitForTimeout(150);
+await pg.click('#btn-rozdelit'); await pg.selectOption('.cast-kategorie','23'); await pg.fill('.cast-castka','50');
+const rzPred=await pg.evaluate(()=>zaznamy.length);
+calls.length=0; await pg.click('#btn-zaznam'); await pg.waitForTimeout(500);
+rz=casti();
+check('při chybě se části zase smažou',rz.map(c=>c.method).join()==='POST,DELETE'&&/id=in\.\(\d+\)/.test(decodeURIComponent(rz[1].url))
+  &&(await pg.evaluate(()=>zaznamy.length))===rzPred,JSON.stringify(rz));
+await pg.evaluate(()=>{api=window.__api;zavriDlg();editZaznam(300);}); await pg.waitForTimeout(150);
+check('převod rozdělit nejde',!(await pg.isVisible('#btn-rozdelit')));
+await pg.evaluate(()=>{zavriDlg();otevriDlg('dlg-zaznam');}); await pg.waitForTimeout(150);
+check('u nového záznamu je rozdělení zpátky',await pg.isVisible('#btn-rozdelit'));
+await pg.evaluate(()=>zavriDlg());
+
 console.log('\n== chyby v konzoli ==');
 // 400 = záměrně špatné heslo v testu 2
 const real=errors.filter(e=>!e.includes('net::ERR_')&&!e.includes('fonts.googleapis')
