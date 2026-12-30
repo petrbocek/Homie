@@ -86,6 +86,22 @@ const DB={
     {id:407,datum:'2026-06-15',castka:'2000.00',typ:'vydaj',typ_polozky:'skutecnost',
      kategorie_id:21,kde:'Elektrina',poznamka:null,penezenka_id:null},
   ],
+  // Účtenky: vážené zboží, balení, sleva, HTML v názvu a nezařazená položka.
+  uctenky:[
+    {id:1,obchod:'Tesco',pobocka:'<b>Futurum</b>',datum:d(8),cas:'12:56:46',celkem:'150.00',sleva:'20.00',doklad:'A1',foto:null},
+    {id:2,obchod:'Penny',pobocka:null,datum:d(9),cas:null,celkem:'30.00',sleva:'0.00',doklad:'B2',foto:'2026/2.jpg'},
+  ],
+  uctenky_polozky:[
+    {id:1,uctenka_id:1,poradi:1,zbozi_id:1,kategorie_id:91,mnozstvi:'0.500',jednotka:'kg',cena:'120.00',sleva:'20.00',zaplaceno:'100.00',dph:'12.0'},
+    {id:2,uctenka_id:1,poradi:2,zbozi_id:2,kategorie_id:91,mnozstvi:'2.000',jednotka:'ks',cena:'50.00',sleva:'0.00',zaplaceno:'50.00',dph:'12.0'},
+    {id:3,uctenka_id:2,poradi:1,zbozi_id:3,kategorie_id:91,mnozstvi:'1.000',jednotka:'ks',cena:'30.00',sleva:'0.00',zaplaceno:'30.00',dph:'12.0'},
+  ],
+  zbozi:[
+    {id:1,obchod:'Tesco',text_uctenky:'SUNKA',nazev:'Šunka <img src=x onerror=alert(5)>',druh_id:1,baleni:null,baleni_jednotka:null},
+    {id:2,obchod:'Tesco',text_uctenky:'SALAM 100G',nazev:'Salám',druh_id:1,baleni:'100.000',baleni_jednotka:'g'},
+    {id:3,obchod:'Penny',text_uctenky:'NECO',nazev:'Něco',druh_id:null,baleni:null,baleni_jednotka:null},
+  ],
+  druhy:[{id:1,nazev:'Uzeniny',kategorie_id:91}],
   // Odečty měřidel (#9). Datumy jsou schválně fixní — záložka Energie se
   // neváže na aktuální měsíc, bere posledních N odečtů. Třetí řádek je výměna
   // vodoměru: stav spadne ze 110 na 5 m³ a naivní odčítání by vyrobilo −105.
@@ -169,6 +185,8 @@ const DB={
   ],
 };
 
+const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64');
+
 // Strop PostgRESTu na počet řádků v jedné odpovědi (u Supabase bývá 1000).
 const MAX_ROWS=1000;
 
@@ -237,6 +255,8 @@ await pg.route(SB+'/**',async route=>{
       {access_token:'TOK.'+Date.now(),refresh_token:'REF',expires_in:3600,user:{email:'test@domacnost.cz'}})});
   }
   if(url.includes('/auth/v1/'))return route.fulfill({status:204,body:''});
+  if(url.includes('/storage/v1/'))return route.fulfill(method==='GET'
+    ?{status:200,contentType:'image/png',body:PNG}:{status:200,contentType:'application/json',body:'{}'});
   const t=url.replace(SB+'/rest/v1/','').split('?')[0];
   if(method==='GET'){
     // PostgREST vrací nejvýš `db-max-rows` řádků a nijak to nehlásí. Mock to
@@ -451,9 +471,9 @@ const zbytky=await pg.evaluate(()=>({
   // Osiřelý .view by se při showTab neschoval a prosvítal by pod jinou záložkou.
   viewy:[...document.querySelectorAll('.view')].map(v=>v.id)}));
 check('záložka Plán je pryč',!zbytky.zalozka.includes('Plán'),JSON.stringify(zbytky.zalozka));
-check('zůstalo sedm záložek',zbytky.zalozka.length===7,JSON.stringify(zbytky.zalozka));
+check('záložek je osm',zbytky.zalozka.length===8,JSON.stringify(zbytky.zalozka));
 // showTab páruje .tab a .view podle pořadí — osiřelý view by posunul všechno za ním.
-check('počet viewů sedí na počet záložek',zbytky.viewy.length===7,JSON.stringify(zbytky.viewy));
+check('počet viewů sedí na počet záložek',zbytky.viewy.length===8,JSON.stringify(zbytky.viewy));
 check('view-plan v markupu není',!zbytky.view);
 check('funkce Plánu jsou pryč',zbytky.funkce.length===0,JSON.stringify(zbytky.funkce));
 
@@ -1838,8 +1858,8 @@ const dlgy=await pg.evaluate(()=>[...document.querySelectorAll('.dlg-pozadi')].m
   nadpis:!!d.querySelector('.dlg-hlava .form-title'),
   krizek:!!d.querySelector('.dlg-x'),
   otevreny:d.classList.contains('open')})));
-// Osmý je plán na rok po položkách, devátý správa fondů.
-check('v appce je devět dialogů',dlgy.length===9,JSON.stringify(dlgy.map(x=>x.id)));
+// Osmý je plán na rok po položkách, devátý správa fondů, pak účtenka a zboží.
+check('v appce je jedenáct dialogů',dlgy.length===11,JSON.stringify(dlgy.map(x=>x.id)));
 check('každý má nadpis i křížek',dlgy.every(x=>x.nadpis&&x.krizek),JSON.stringify(dlgy));
 check('žádný nezůstal otevřený',dlgy.every(x=>!x.otevreny),JSON.stringify(dlgy));
 const sirotci=await pg.evaluate(()=>
@@ -2526,6 +2546,45 @@ check('převod rozdělit nejde',!(await pg.isVisible('#btn-rozdelit')));
 await pg.evaluate(()=>{zavriDlg();otevriDlg('dlg-zaznam');}); await pg.waitForTimeout(150);
 check('u nového záznamu je rozdělení zpátky',await pg.isVisible('#btn-rozdelit'));
 await pg.evaluate(()=>zavriDlg());
+
+console.log('\n== účtenky ==');
+await pg.evaluate(()=>{zavriDlg();const n=new Date();cY=n.getFullYear();cM=n.getMonth();render();showTab('uctenky');});
+const ut=async()=>txt(await pg.textContent('#uct-telo'));
+check('záložka se otevře a zvýrazní',await pg.isVisible('#view-uctenky')&&(await pg.textContent('.tab.active'))==='Účtenky');
+check('druhy: součet, podíl i nezařazené',/Uzeniny.*83 %150,00 Kč/s.test((await ut()).replace(/\s*\n\s*/g,''))&&(await ut()).includes('Nezařazeno'),await ut());
+check('názvy z účtenky jsou jen text',(await pg.locator('#view-uctenky b,#view-uctenky img').count())===0);
+await pg.fill('#uct-hledat','salam');
+check('hledání bez háčků a cena za kg',(await ut()).includes('Salám')&&(await ut()).includes('250,00 Kč/kg')&&!(await ut()).includes('Šunka'),await ut());
+await pg.click('#uct-telo tr.klikaci');
+const zd=txt(await pg.textContent('#zb-detail'));
+check('srovnání druhu řadí vážené i balené podle Kč/kg',zd.indexOf('200,00 Kč/kg')>-1&&zd.lastIndexOf('200,00 Kč/kg')<zd.lastIndexOf('250,00 Kč/kg'),zd);
+await pg.selectOption('#zb-druh','novy'); await pg.fill('#zb-novy-nazev','Salámy');
+calls.length=0; await pg.click('#btn-zbozi'); await pg.waitForTimeout(300);
+const uz=calls.filter(c=>c.method!=='GET');
+check('nový druh vznikne ve stejné podkategorii a přiřadí se',uz.length===2&&uz[0].url.includes('/druhy')&&JSON.parse(uz[0].body).kategorie_id===91
+  &&uz[1].method==='PATCH'&&JSON.parse(uz[1].body).druh_id>=900,JSON.stringify(uz));
+await pg.fill('#uct-hledat',''); await pg.selectOption('#uct-obchod','Tesco');
+check('filtr obchodu',!(await ut()).includes('Něco')&&!(await ut()).includes('Penny'));
+await pg.selectOption('#uct-obchod','');
+// Záznam z účtenky: ikona, rozdělení drží vazbu, smazání bere i záznamy.
+await pg.evaluate(k=>{zaznamy.unshift({id:7001,datum:k,castka:'150.00',typ:'vydaj',typ_polozky:'skutecnost',kategorie_id:91,kde:'Tesco',penezenka_id:1,uctenka_id:1});render();showTab('zaznamy');},d(8));
+await pg.click('#zaznamy-table button[title="Zobrazit účtenku"]');
+check('ikona v Záznamech otevře účtenku',await pg.isVisible('#uct-detail')&&txt(await pg.textContent('#uct-titulek')).includes('150,00 Kč'));
+calls.length=0;
+await pg.setInputFiles('#uct-soubor',{name:'u.png',mimeType:'image/png',buffer:PNG}); await pg.waitForTimeout(500);
+const uf=calls.filter(c=>c.method!=='GET');
+check('fotka se nahraje a cesta uloží',uf.length===2&&uf[0].url.includes('/storage/v1/object/uctenky/')&&/\/1\.jpg$/.test(JSON.parse(uf[1].body).foto),JSON.stringify(uf));
+check('fotka se stáhne přihlášeně a ukáže',await pg.isVisible('#uct-foto img')&&calls.some(c=>c.method==='GET'&&c.url.includes('/authenticated/uctenky/')&&c.auth.startsWith('Bearer TOK.')));
+await pg.evaluate(()=>{zavriDlg();editZaznam(7001);}); await pg.waitForTimeout(150);
+await pg.click('#btn-rozdelit'); await pg.selectOption('.cast-kategorie','23'); await pg.fill('.cast-castka','50');
+calls.length=0; await pg.click('#btn-zaznam'); await pg.waitForTimeout(400);
+check('část rozděleného záznamu patří ke stejné účtence',JSON.parse(calls.find(c=>c.method==='POST').body)[0].uctenka_id===1);
+await pg.evaluate(()=>{window.confirm=()=>false;otevriUctenku(1);}); calls.length=0;
+await pg.click('#uct-detail .danger-btn');
+check('bez potvrzení se nic nesmaže',!calls.some(c=>c.method==='DELETE'));
+await pg.evaluate(()=>{window.confirm=()=>true;}); await pg.click('#uct-detail .danger-btn'); await pg.waitForTimeout(400);
+check('smazání účtenky odebere i záznamy a fotku',calls.filter(c=>c.method==='DELETE').length===2
+  &&await pg.evaluate(()=>!zaznamy.some(z=>z.uctenka_id===1)&&!uctPolozky.some(p=>p.uctenka_id===1)));
 
 console.log('\n== chyby v konzoli ==');
 // 400 = záměrně špatné heslo v testu 2

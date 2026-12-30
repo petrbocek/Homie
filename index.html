@@ -183,6 +183,7 @@
   .cat-item.top{font-weight:700;font-size:13px;}
   .cat-item.sub{margin-left:22px;font-size:12px;}
   .cat-item-name{flex:1;}
+  .cat-druhy{margin:-2px 0 4px 46px;font-size:11px;color:var(--muted);}
   .badge{padding:2px 8px;border-radius:4px;font-size:9px;font-family:'DM Mono',monospace;font-weight:600;letter-spacing:0.5px;}
   .badge-plan{background:rgba(96,200,240,0.15);color:var(--accent2);}
 
@@ -293,6 +294,15 @@
   .klik{cursor:pointer;text-decoration:underline;text-decoration-style:dotted;
     text-underline-offset:3px;text-decoration-color:var(--muted);}
   .klik:hover{color:var(--accent2);}
+
+  .uct-tab td .p{font-size:10px;color:var(--muted);margin-top:2px;}
+  .uct-tab tr.klikaci{cursor:pointer;}
+  .uct-tab tr.klikaci:hover td{background:rgba(255,255,255,0.03);}
+  .uct-tab td.cis,.uct-tab th.cis{text-align:right;font-family:'DM Mono',monospace;white-space:nowrap;}
+  .uct-foto{width:100%;border-radius:8px;border:1px solid var(--border);margin-top:12px;display:block;}
+  .filtr.hledat{width:210px;}
+  @media(max-width:640px){.filtr.hledat{width:100%;} .uct-tab .uct-uzke{display:none;}
+    .uct-tab th,.uct-tab td{padding:9px 8px;}}
 
   .loading-overlay{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:200;flex-direction:column;gap:12px;}
   .loading-spinner{width:34px;height:34px;border:3px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin 0.8s linear infinite;}
@@ -438,6 +448,7 @@
   <div class="tab active" onclick="showTab('prehled')">Přehled</div>
   <div class="tab" onclick="showTab('rok')">Rok</div>
   <div class="tab" onclick="showTab('zaznamy')">Záznamy</div>
+  <div class="tab" onclick="showTab('uctenky')">Účtenky</div>
   <div class="tab" onclick="showTab('penezenky')">Peněženky</div>
   <div class="tab" onclick="showTab('osnova')">Osnova</div>
   <div class="tab" onclick="showTab('energie')">Energie</div>
@@ -955,6 +966,41 @@
   </div>
 
 
+  <!-- ÚČTENKY -->
+  <div class="view" id="view-uctenky">
+    <div class="list-head">
+      <div class="section-title">Účtenky — <span id="uct-obdobi-popis"></span></div>
+      <input id="uct-hledat" class="filtr hledat" type="search" placeholder="hledat zboží…" aria-label="Hledat zboží" oninput="renderUctenky()">
+      <select id="uct-obchod" class="filtr" aria-label="Obchod" onchange="renderUctenky()"></select>
+      <select id="uct-obdobi" class="filtr" aria-label="Období" onchange="renderUctenky()">
+        <option value="mesic">Vybraný měsíc</option>
+        <option value="rok">Celý rok</option>
+        <option value="vse">Všechno</option>
+      </select>
+    </div>
+    <div id="uct-telo"></div>
+
+    <div class="dlg-pozadi" id="dlg-uctenka" onclick="if(event.target===this)zavriDlg('dlg-uctenka')">
+      <div class="dlg-box" style="max-width:640px" role="dialog" aria-modal="true" aria-labelledby="uct-titulek">
+        <div class="dlg-hlava">
+          <div class="form-title" id="uct-titulek"></div>
+          <button class="dlg-x" onclick="zavriDlg('dlg-uctenka')" title="Zavřít" aria-label="Zavřít">✕</button>
+        </div>
+        <div class="dlg-telo" id="uct-detail"></div>
+      </div>
+    </div>
+    <div class="dlg-pozadi" id="dlg-zbozi" onclick="if(event.target===this)zavriDlg('dlg-zbozi')">
+      <div class="dlg-box" style="max-width:640px" role="dialog" aria-modal="true" aria-labelledby="zb-titulek">
+        <div class="dlg-hlava">
+          <div class="form-title" id="zb-titulek"></div>
+          <button class="dlg-x" onclick="zavriDlg('dlg-zbozi')" title="Zavřít" aria-label="Zavřít">✕</button>
+        </div>
+        <div class="dlg-telo" id="zb-detail"></div>
+      </div>
+    </div>
+  </div>
+
+
   <!-- PENĚŽENKY -->
   <div class="view" id="view-penezenky">
         <div class="list-head">
@@ -1071,6 +1117,7 @@ let rY=new Date().getFullYear();        // rok v záložce Rok, nezávislý na m
 const rozbalene=new Set();              // hlavní kategorie rozkliknuté na podkategorie
 let zaznamy=[], penezenky=[], osnova=[], odecty=[], cenik=[], sporeni=[];
 let fondy=[], fondyStavy=[], zavazky=[], zavazkyStavy=[];
+let uctenky=[], uctPolozky=[], zbozi=[], druhy=[];
 let editingZaznamId=null, editingPenezenkaId=null, selectedColor=COLORS[0];
 let session=null;
 const SESS_KEY='homie_session';
@@ -1137,6 +1184,7 @@ async function signOut(){
   const t=session&&session.access_token;
   if(t){try{await fetch(`${SB_URL}/auth/v1/logout`,{method:'POST',headers:{'apikey':SB_KEY,'Authorization':`Bearer ${t}`}});}catch(e){}}
   zaznamy=[];penezenky=[];osnova=[];planPolozky=[];
+  uctenky=[];uctPolozky=[];zbozi=[];druhy=[];zavriDlg();
   editingZaznamId=null;editingPenezenkaId=null;
   lock(null);
   const pw=document.getElementById('auth-pass');if(pw)pw.value='';
@@ -1403,7 +1451,7 @@ function changeMonth(d){
 }
 function showTab(id){
   // pořadí musí odpovídat pořadí .tab v markupu – showTab je páruje podle indexu
-  const tabs=['prehled','rok','zaznamy','penezenky','osnova','energie','sporeni'];
+  const tabs=['prehled','rok','zaznamy','uctenky','penezenky','osnova','energie','sporeni'];
   document.querySelectorAll('.tab').forEach((t,i)=>t.classList.toggle('active',tabs[i]===id));
   document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
   document.getElementById('view-'+id).classList.add('active');
@@ -1411,6 +1459,7 @@ function showTab(id){
   document.querySelector('main').classList.toggle('sirsi',id==='rok');
   if(id==='prehled')renderRoky(true);
   if(id==='rok')renderRok(true);
+  if(id==='uctenky')renderUctenky();
   if(id==='energie')renderEnergie();
   if(id==='sporeni')renderSporeni();
 }
@@ -1481,7 +1530,7 @@ function render(){
     `<span class="dlouhe">${esc(label)}</span><span class="kratke">${esc(MONTHS_SHORT[cM]+' '+cY)}</span>`;
   document.getElementById('records-month').textContent=label;
   document.getElementById('plan-month-label').textContent=label;
-  renderPrehled();renderRoky();renderRok();renderZaznamy();renderPenezenky();renderZustatky();renderOsnova();renderEnergie();renderSporeni();ppTlacitko();
+  renderPrehled();renderRoky();renderRok();renderZaznamy();renderPenezenky();renderZustatky();renderOsnova();renderEnergie();renderSporeni();renderUctenky();ppTlacitko();
 }
 
 function renderPrehled(){
@@ -3735,7 +3784,7 @@ function renderZaznamy(){
     const wColor=z.penezenka_id?col(walletColor(z.penezenka_id)):'#888888';
     return`<tr>
       <td class="mono">${esc(z.datum)}${jePlan(z)?' <span class="badge badge-plan">plán</span>':''}${z.pravidelna?' <span class="badge badge-pravidelna" title="mandatorní pravidelná platba">⟳</span>':''}${jePrevod(z)?' <span class="prevod" title="převod mezi peněženkami — do součtů příjmů a výdajů se nepočítá">⇄</span>':''}</td>
-      <td>${kde}${pozn}</td>
+      <td>${kde}${z.uctenka_id?` <button class="edit-btn" onclick="otevriUctenku(${Number(z.uctenka_id)})" title="Zobrazit účtenku" aria-label="Zobrazit účtenku">🧾</button>`:''}${pozn}</td>
       <td>${esc(catName(z.kategorie_id))}</td>
       <td>${z.penezenka_id?`<span style="color:${wColor}">${esc(walletName(z.penezenka_id))}</span>`:'—'}</td>
       <td class="right ${isInc?'amount-positive':'amount-negative'}">${isInc?'+':'−'}${fmt(z.castka)}</td>
@@ -3776,7 +3825,7 @@ function renderOsnova(){
     const subs=catSub(top.id);
     const sub=subs.map(s=>`<div class="cat-item sub"><div class="cat-item-name">↳ ${esc(s.nazev)}</div>`
       +`<button class="edit-btn" onclick="editOsnova(${s.id})" title="Upravit">✎</button>`
-      +`<button class="del-btn" onclick="delOsnova(${s.id})">✕</button></div>`).join('');
+      +`<button class="del-btn" onclick="delOsnova(${s.id})">✕</button></div>${druhyRadek(s.id)}`).join('');
     return`<div class="cat-item top"><div class="cat-item-name">${esc(top.nazev)}</div>`
       +`<button class="edit-btn" onclick="editOsnova(${top.id})" title="Upravit">✎</button>`
       +`<button class="del-btn" onclick="delOsnova(${top.id})">✕</button></div>${sub}`;
@@ -3853,6 +3902,8 @@ async function saveZaznam(){
     if(casti.length)row.castka=zbytek;
     const dalsi=casti.map(c=>({...row,castka:c.castka,kategorie_id:c.kategorie_id,poznamka:c.poznamka}));
     if(editingZaznamId){
+      const puv=zaznamy.find(z=>z.id===editingZaznamId);
+      if(puv&&puv.uctenka_id)dalsi.forEach(x=>x.uctenka_id=puv.uctenka_id);
       // Nejdřív přibydou části, pak se zmenší původní záznam. Když zmenšení
       // selže, části se zase smažou — jinak by se nákup počítal dvakrát.
       const nove=dalsi.length?await api('zaznamy','POST',dalsi):[];
@@ -4112,6 +4163,14 @@ async function init(){
     // neukáže — nesmí kvůli tomu spadnout celé načítání.
     try{planPolozky=await api('plan_polozky','GET',null,'select=*&order=rok.asc,id.asc')||[];}
     catch(e){planPolozky=[];}
+    // Účtenky přibyly později, platí pro ně totéž.
+    try{
+      [uctenky,uctPolozky,zbozi,druhy]=await Promise.all([
+        apiAll('uctenky','select=*&order=datum.desc,id.desc'),
+        apiAll('uctenky_polozky','select=*&order=id.asc'),
+        apiAll('zbozi','select=*&order=id.asc'),
+        apiAll('druhy','select=*&order=nazev.asc,id.asc')]);
+    }catch(e){uctenky=[];uctPolozky=[];zbozi=[];druhy=[];}
     const [od,ce,sp,fo,fs,za,zs]=await Promise.all([
       apiAll('energie_odecty','select=*&order=datum.asc,zdroj_radek.asc'),
       api('energie_cenik','GET',null,'select=*&order=platnost_od.asc'),
@@ -4133,6 +4192,246 @@ async function init(){
   }catch(err){
     document.getElementById('loading').innerHTML=`<div style="color:var(--red);text-align:center;padding:40px"><div style="font-size:36px;margin-bottom:12px">⚠️</div><div style="font-weight:700">Chyba připojení</div><div style="font-size:11px;color:var(--muted);margin-top:6px">${esc(err.message)}</div><button class="btn secondary" style="margin-top:18px" onclick="signOut()">Odhlásit se</button></div>`;
   }
+}
+
+// --- ÚČTENKY ---
+// Položky nákupů a třetí úroveň kategorií (druhy). Do součtů v ostatních
+// záložkách nevstupují: tam účtenku zastupují obyčejné záznamy s uctenka_id.
+// Druh nese zboží, ne položka, takže změna zařazení platí i zpětně.
+function fmtH(n){return Number(n).toLocaleString('cs-CZ',{minimumFractionDigits:2,maximumFractionDigits:2})+' Kč';}
+function druhNazev(id){const d=druhy.find(x=>x.id===id);return d?d.nazev:'Nezařazeno';}
+function druhyRadek(katId){
+  const d=druhy.filter(x=>x.kategorie_id===katId);
+  return d.length?`<div class="cat-druhy">${d.map(x=>esc(x.nazev)).join(' · ')}</div>`:'';
+}
+function bezHacku(s){return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();}
+// Cena za kg / l / ks. Vážené zboží má kila přímo v množství, balené potřebuje
+// velikost balení ze slovníku; bez ní se porovnávat nedá a vrátí se null.
+function jednotkovaCena(p,z){
+  const mn=Number(p.mnozstvi), kc=Number(p.zaplaceno);
+  if(!(mn>0))return null;
+  if(p.jednotka==='kg')return {cena:kc/mn,j:'kg'};
+  const b=Number(z&&z.baleni);
+  if(!(b>0))return null;
+  if(z.baleni_jednotka==='ks')return {cena:kc/mn/b,j:'ks'};
+  return {cena:kc/mn/b*1000,j:z.baleni_jednotka==='ml'?'l':'kg'};
+}
+function jcText(p,z){const c=jednotkovaCena(p,z);return c?`${fmtH(c.cena)}/${c.j}`:'—';}
+function mnText(p){
+  const mn=Number(p.mnozstvi).toLocaleString('cs-CZ',{maximumFractionDigits:3});
+  return p.jednotka==='kg'?`${mn} kg`:(Number(p.mnozstvi)===1?'':`${mn}×`);
+}
+function datumCs(d){const [r,m,dd]=String(d).split('-');return `${+dd}. ${+m}. ${r}`;}
+
+function renderUctenky(){
+  const el=document.getElementById('uct-telo');if(!el)return;
+  const obdobi=document.getElementById('uct-obdobi').value;
+  document.getElementById('uct-obdobi-popis').textContent=
+    obdobi==='mesic'?`${MONTHS_CS[cM]} ${cY}`:obdobi==='rok'?String(cY):'vše';
+  const sel=document.getElementById('uct-obchod'), puvodni=sel.value;
+  const obchody=[...new Set(uctenky.map(u=>u.obchod))].sort((a,b)=>a.localeCompare(b,'cs'));
+  sel.innerHTML='<option value="">Všechny obchody</option>'+obchody.map(o=>`<option value="${esc(o)}">${esc(o)}</option>`).join('');
+  sel.value=obchody.includes(puvodni)?puvodni:'';
+  const zacatek=obdobi==='mesic'?mKey():obdobi==='rok'?String(cY):'';
+  const vyber=uctenky.filter(u=>String(u.datum).startsWith(zacatek)&&(!sel.value||u.obchod===sel.value))
+    .sort((a,b)=>b.datum.localeCompare(a.datum)||String(b.cas||'').localeCompare(String(a.cas||'')));
+  const podleId=new Map(vyber.map(u=>[u.id,u])), zb=new Map(zbozi.map(z=>[z.id,z]));
+  const dotaz=bezHacku(document.getElementById('uct-hledat').value.trim());
+  let pol=uctPolozky.filter(p=>podleId.has(p.uctenka_id));
+  if(dotaz)pol=pol.filter(p=>{const z=zb.get(p.zbozi_id);
+    return z&&bezHacku(`${z.nazev} ${z.text_uctenky} ${druhNazev(z.druh_id)}`).includes(dotaz);});
+  if(!pol.length){
+    el.innerHTML=`<div class="empty"><span class="emoji">🧾</span>${dotaz?'Nic takového na účtenkách není':'Žádné účtenky pro tohle období'}</div>`;
+    return;
+  }
+  const soucet=(r,k)=>r.reduce((a,x)=>a+Number(x[k]),0);
+  const celkem=soucet(pol,'zaplaceno');
+  const karty=`<div class="summary-grid">
+    <div class="card"><div class="card-label">${dotaz?'Nalezeno':'Účtenek'}</div><div class="card-value">${dotaz?pol.length:vyber.length}</div><div class="card-sub">${dotaz?'nákupů zboží':polozek(pol.length)}</div></div>
+    <div class="card"><div class="card-label">Zaplaceno</div><div class="card-value">${fmt(celkem)}</div><div class="card-sub">po slevách</div></div>
+    <div class="card accent"><div class="card-label">Slevy</div><div class="card-value">${fmt(soucet(pol,'sleva'))}</div><div class="card-sub">oproti běžné ceně</div></div>
+  </div>`;
+  const tabulka=(titul,hlava,radky)=>`<div class="table-wrap"><div class="table-header"><div class="table-title">${titul}</div></div>
+    <table class="uct-tab"><thead><tr>${hlava}</tr></thead><tbody>${radky}</tbody></table></div>`;
+  if(dotaz){
+    pol.sort((a,b)=>podleId.get(b.uctenka_id).datum.localeCompare(podleId.get(a.uctenka_id).datum)||a.id-b.id);
+    el.innerHTML=karty+tabulka('Nalezené zboží',
+      '<th>Datum</th><th>Zboží</th><th class="uct-uzke">Druh</th><th class="cis">Za jednotku</th><th class="cis">Zaplaceno</th>',
+      pol.map(p=>{const z=zb.get(p.zbozi_id),u=podleId.get(p.uctenka_id);
+        return `<tr class="klikaci" onclick="otevriZbozi(${Number(z.id)})"><td class="mono">${datumCs(u.datum)}</td>
+          <td>${esc(z.nazev)}<div class="p">${esc(u.obchod)} ${mnText(p)}</div></td>
+          <td class="uct-uzke">${esc(druhNazev(z.druh_id))}</td><td class="cis">${jcText(p,z)}</td><td class="cis">${fmtH(p.zaplaceno)}</td></tr>`;}).join(''));
+    return;
+  }
+  // Útrata podle třetí úrovně. Klíč nese i podkategorii, protože nezařazené
+  // zboží může být ve víc podkategoriích.
+  const sk=new Map();
+  for(const p of pol){
+    const z=zb.get(p.zbozi_id), d=(z&&z.druh_id)||0, k=p.kategorie_id+'|'+d;
+    if(!sk.has(k))sk.set(k,{kat:p.kategorie_id,druh:d,n:0,kc:0});
+    const s=sk.get(k);s.n++;s.kc+=Number(p.zaplaceno);
+  }
+  const skupiny=[...sk.values()].sort((a,b)=>b.kc-a.kc);
+  el.innerHTML=karty
+    +tabulka('Útrata podle druhů','<th>Druh</th><th class="cis uct-uzke">Položek</th><th class="cis">Podíl</th><th class="cis">Zaplaceno</th>',
+      skupiny.map(s=>`<tr class="${s.druh?'klikaci':''}"${s.druh?` onclick="hledejDruh(${Number(s.druh)})"`:''}><td>${esc(s.druh?druhNazev(s.druh):'Nezařazeno')}<div class="p">${esc(catName(s.kat))}</div></td>
+        <td class="cis uct-uzke">${s.n}</td><td class="cis">${celkem>0?Math.round(s.kc/celkem*100):0} %</td><td class="cis">${fmtH(s.kc)}</td></tr>`).join(''))
+    +tabulka('Účtenky','<th>Datum</th><th>Obchod</th><th class="cis uct-uzke">Položek</th><th class="cis uct-uzke">Sleva</th><th class="cis">Celkem</th>',
+      vyber.map(u=>`<tr class="klikaci" onclick="otevriUctenku(${Number(u.id)})"><td class="mono">${datumCs(u.datum)}</td>
+        <td>${esc(u.obchod)}${u.foto?' 📷':''}<div class="p">${esc(u.pobocka||'')}</div></td>
+        <td class="cis uct-uzke">${pol.filter(p=>p.uctenka_id===u.id).length}</td><td class="cis uct-uzke">${Number(u.sleva)?fmtH(u.sleva):'—'}</td><td class="cis">${fmtH(u.celkem)}</td></tr>`).join(''));
+}
+function hledejDruh(id){document.getElementById('uct-hledat').value=druhNazev(id);renderUctenky();}
+
+let uctOtevrena=null;
+function otevriUctenku(id){
+  const u=uctenky.find(x=>x.id===id);
+  if(!u){toast('Účtenka se nenašla',true);return;}
+  uctOtevrena=id;
+  // Dialog leží v záložce Účtenky, z neaktivní záložky by nebyl vidět.
+  showTab('uctenky');
+  const zb=new Map(zbozi.map(z=>[z.id,z]));
+  const pol=uctPolozky.filter(p=>p.uctenka_id===id).sort((a,b)=>a.poradi-b.poradi);
+  document.getElementById('uct-titulek').textContent=`${u.obchod} · ${datumCs(u.datum)} · ${fmtH(u.celkem)}`;
+  document.getElementById('uct-detail').innerHTML=`
+    <div class="pv-text">${esc([u.pobocka,u.cas?String(u.cas).slice(0,5):'','doklad '+u.doklad].filter(Boolean).join(' · '))}</div>
+    <table class="uct-tab"><tbody>${pol.map(p=>{const z=zb.get(p.zbozi_id)||{id:0,nazev:'?'};
+      return `<tr class="klikaci" onclick="otevriZbozi(${Number(z.id)})"><td>${esc(z.nazev)} <span class="p">${mnText(p)}</span>
+        <div class="p">${esc(catName(p.kategorie_id))} › ${esc(druhNazev(z.druh_id))}</div></td>
+        <td class="cis">${fmtH(p.zaplaceno)}${Number(p.sleva)?`<div class="p">sleva ${fmtH(p.sleva)}</div>`:''}</td></tr>`;}).join('')}</tbody></table>
+    <div id="uct-foto"></div>
+    <input type="file" id="uct-soubor" accept="image/*" style="display:none" onchange="nahrajFoto(${Number(id)},this)">
+    <button class="btn secondary" id="btn-uct-foto" style="margin-top:12px" onclick="document.getElementById('uct-soubor').click()">${u.foto?'📷 Vyměnit fotku':'📷 Přidat fotku účtenky'}</button>
+    <button class="btn danger-btn" onclick="smazUctenku(${Number(id)})">Smazat účtenku i její záznamy</button>`;
+  otevriDlg('dlg-uctenka');
+  if(u.foto)ukazFoto(u);
+}
+
+// Úložiště je soukromé, takže obrázek nejde dát rovnou do src – stáhne se
+// s tokenem přihlášeného a vloží jako blob.
+async function uloziste(cesta,opts={}){
+  const token=await ensureToken();
+  const res=await fetch(`${SB_URL}/storage/v1/object/${cesta}`,
+    {...opts,headers:{'apikey':SB_KEY,'Authorization':`Bearer ${token}`,...(opts.headers||{})}});
+  if(!res.ok){const e=await res.json().catch(()=>null);throw new Error((e&&e.message)||`HTTP ${res.status}`);}
+  return res;
+}
+let fotoUrl=null;
+async function ukazFoto(u){
+  const el=document.getElementById('uct-foto');
+  el.innerHTML='<div class="pv-text">Načítám fotku…</div>';
+  try{
+    const blob=await (await uloziste(`authenticated/uctenky/${u.foto}`)).blob();
+    if(uctOtevrena!==u.id)return;           // mezitím se otevřela jiná
+    if(fotoUrl)URL.revokeObjectURL(fotoUrl);
+    fotoUrl=URL.createObjectURL(blob);
+    el.innerHTML='';
+    const i=document.createElement('img');
+    i.className='uct-foto';i.alt='Fotka účtenky';i.src=fotoUrl;el.appendChild(i);
+  }catch(e){if(uctOtevrena===u.id)el.innerHTML=`<div class="pv-varovani" style="margin-top:12px">Fotku se nepodařilo načíst: ${esc(e.message)}</div>`;}
+}
+// Fotka z telefonu má i 5 MB; na čitelnou účtenku stačí 2 400 px na výšku.
+async function zmensiFoto(soubor){
+  const url=URL.createObjectURL(soubor);
+  try{
+    const i=new Image();i.src=url;
+    try{await i.decode();}catch(e){throw new Error('Tenhle soubor není obrázek, který prohlížeč umí otevřít');}
+    const m=Math.min(1,2400/Math.max(i.naturalWidth,i.naturalHeight));
+    const c=document.createElement('canvas');
+    c.width=Math.round(i.naturalWidth*m);c.height=Math.round(i.naturalHeight*m);
+    c.getContext('2d').drawImage(i,0,0,c.width,c.height);
+    const b=await new Promise(ok=>c.toBlob(ok,'image/jpeg',0.8));
+    if(!b)throw new Error('Fotku se nepodařilo zmenšit');
+    return b;
+  }finally{URL.revokeObjectURL(url);}
+}
+async function nahrajFoto(id,vstup){
+  const soubor=vstup.files&&vstup.files[0];if(!soubor)return;
+  const u=uctenky.find(x=>x.id===id);if(!u)return;
+  setBtn('btn-uct-foto',true,'','Nahrávám…');syncSt('syncing');
+  try{
+    const blob=await zmensiFoto(soubor);
+    const cesta=`${String(u.datum).slice(0,4)}/${id}.jpg`;
+    await uloziste(`uctenky/${cesta}`,{method:'POST',body:blob,
+      headers:{'Content-Type':'image/jpeg','x-upsert':'true','Cache-Control':'no-cache'}});
+    await api('uctenky','PATCH',{foto:cesta},`id=eq.${id}`);
+    u.foto=cesta;
+    toast('Fotka uložena ✓');syncSt('ok');renderUctenky();
+    if(uctOtevrena===id)otevriUctenku(id);
+  }catch(e){toast('Chyba: '+e.message,true);syncSt('error');vstup.value='';
+    setBtn('btn-uct-foto',false,u.foto?'📷 Vyměnit fotku':'📷 Přidat fotku účtenky');}
+}
+async function smazUctenku(id){
+  const u=uctenky.find(x=>x.id===id);if(!u)return;
+  const n=zaznamy.filter(z=>z.uctenka_id===id).length;
+  if(!confirm(`Smazat účtenku ${u.obchod} ${datumCs(u.datum)}? Zmizí i její záznamy v deníku (${n}) a fotka.`))return;
+  syncSt('syncing');
+  try{
+    await api('uctenky','DELETE',null,`id=eq.${id}`);   // položky a záznamy smaže databáze
+    uctenky=uctenky.filter(x=>x.id!==id);uctPolozky=uctPolozky.filter(p=>p.uctenka_id!==id);
+    zaznamy=zaznamy.filter(z=>z.uctenka_id!==id);
+    zavriDlg('dlg-uctenka');render();
+    let zbyla=false;
+    if(u.foto)try{await uloziste(`uctenky/${u.foto}`,{method:'DELETE'});}catch(e){zbyla=true;}
+    toast(zbyla?'Účtenka smazána, fotka v úložišti zůstala':'Účtenka smazána',zbyla);syncSt('ok');
+  }catch(e){toast('Chyba: '+e.message,true);syncSt('error');}
+}
+
+// Zboží: vývoj ceny a srovnání s ostatním zbožím stejného druhu.
+function otevriZbozi(id){
+  const z=zbozi.find(x=>x.id===id);if(!z)return;
+  const ucty=new Map(uctenky.map(u=>[u.id,u]));
+  const nakupy=zid=>uctPolozky.filter(p=>p.zbozi_id===zid&&ucty.has(p.uctenka_id))
+    .sort((a,b)=>ucty.get(b.uctenka_id).datum.localeCompare(ucty.get(a.uctenka_id).datum)||b.id-a.id);
+  const moje=nakupy(id);
+  // Druh jde měnit jen v rámci podkategorie, kam se zboží účtuje. Jinam by
+  // se rozešel s částkami v deníku.
+  const kat=moje.length?moje[0].kategorie_id:(druhy.find(d=>d.id===z.druh_id)||{}).kategorie_id;
+  const srovnani=z.druh_id?zbozi.filter(x=>x.druh_id===z.druh_id).map(x=>{
+    const p=nakupy(x.id)[0];return {x,p,c:p?jednotkovaCena(p,x):null};})
+    .filter(r=>r.c).sort((a,b)=>a.c.j.localeCompare(b.c.j)||a.c.cena-b.c.cena):[];
+  document.getElementById('zb-titulek').textContent=z.nazev;
+  document.getElementById('zb-detail').innerHTML=`
+    <div class="pv-text">${esc(z.obchod)} · na účtence „${esc(z.text_uctenky)}“${z.baleni?` · balení ${Number(z.baleni).toLocaleString('cs-CZ')} ${esc(z.baleni_jednotka)}`:''}</div>
+    <div class="row2">
+      <div class="field"><label>Název</label><input id="zb-nazev" type="text"></div>
+      <div class="field"><label>Druh</label><select id="zb-druh" onchange="document.getElementById('zb-novy').style.display=this.value==='novy'?'':'none'">
+        <option value="">Nezařazeno</option>
+        ${druhy.filter(d=>d.kategorie_id===kat).map(d=>`<option value="${Number(d.id)}">${esc(d.nazev)}</option>`).join('')}
+        ${kat?'<option value="novy">+ nový druh…</option>':''}</select></div>
+    </div>
+    <div class="field" id="zb-novy" style="display:none"><label>Název nového druhu (${esc(kat?catName(kat):'')})</label><input id="zb-novy-nazev" type="text"></div>
+    <button class="btn" id="btn-zbozi" onclick="ulozZbozi(${Number(id)},${Number(kat)||0})">Uložit změny</button>
+    <div class="dlg-sekce">Vývoj ceny</div>
+    <table class="uct-tab"><tbody>${moje.map(p=>`<tr><td class="mono">${datumCs(ucty.get(p.uctenka_id).datum)}</td>
+      <td>${mnText(p)}</td><td class="cis">${jcText(p,z)}</td><td class="cis">${fmtH(p.zaplaceno)}${Number(p.sleva)?`<div class="p">bez slevy ${fmtH(p.cena)}</div>`:''}</td></tr>`).join('')}</tbody></table>
+    ${srovnani.length>1?`<div class="dlg-sekce">Druh ${esc(druhNazev(z.druh_id))} <span>— od nejlevnějšího, poslední cena za jednotku</span></div>
+    <table class="uct-tab"><tbody>${srovnani.map(r=>`<tr><td>${r.x.id===id?'<b>'+esc(r.x.nazev)+'</b>':esc(r.x.nazev)}<div class="p">${esc(r.x.obchod)}</div></td>
+      <td class="cis">${jcText(r.p,r.x)}</td></tr>`).join('')}</tbody></table>`:''}`;
+  document.getElementById('zb-nazev').value=z.nazev;
+  document.getElementById('zb-druh').value=z.druh_id||'';
+  otevriDlg('dlg-zbozi');
+}
+async function ulozZbozi(id,kat){
+  const z=zbozi.find(x=>x.id===id);if(!z)return;
+  const nazev=document.getElementById('zb-nazev').value.trim();
+  const volba=document.getElementById('zb-druh').value;
+  const novy=document.getElementById('zb-novy-nazev').value.trim();
+  if(!nazev){toast('Vyplňte název',true);return;}
+  if(volba==='novy'&&!novy){toast('Vyplňte název nového druhu',true);return;}
+  setBtn('btn-zbozi',true);syncSt('syncing');
+  try{
+    let druh_id=parseInt(volba)||null;
+    if(volba==='novy'){
+      const je=druhy.find(d=>d.kategorie_id===kat&&bezHacku(d.nazev)===bezHacku(novy));
+      if(je)druh_id=je.id;
+      else{const [d]=await api('druhy','POST',{nazev:novy,kategorie_id:kat});druhy.push(d);druh_id=d.id;}
+    }
+    await api('zbozi','PATCH',{nazev,druh_id},`id=eq.${id}`);
+    z.nazev=nazev;z.druh_id=druh_id;
+    toast('Zboží upraveno ✓');syncSt('ok');zavriDlg('dlg-zbozi');render();
+    if(document.getElementById('dlg-uctenka').classList.contains('open'))otevriUctenku(uctOtevrena);
+  }catch(e){toast('Chyba: '+e.message,true);syncSt('error');setBtn('btn-zbozi',false,'Uložit změny');}
 }
 
 // --- BOOT ---

@@ -309,3 +309,173 @@ WHERE NOT EXISTS (SELECT 1 FROM penezenky);
 -- v SQL editoru:
 --     DROP TABLE _archiv_plan;
 -- ============================================================
+
+-- ============================================================
+-- ÚČTENKY – jednotlivé položky nákupu a třetí úroveň kategorií
+--
+-- Účtenka se do deníku propíše jako jeden záznam za každou podkategorii
+-- (stejně jako „Rozdělit do dalších kategorií"), takže Přehled, Rok ani
+-- zůstatky o účtenkách nic nevědí. Třetí úroveň (`druhy`) záměrně NENÍ
+-- v `osnova`: appka tam počítá s přesně dvěma úrovněmi.
+--
+-- Přístup mají jen členové domácnosti v homie_private.finance_members.
+-- V živé databázi tak hlídají i ostatní tabulky; politiky „auth_all" výš
+-- v tomhle souboru jsou starší stav.
+-- ============================================================
+CREATE SCHEMA IF NOT EXISTS homie_private;
+GRANT USAGE ON SCHEMA homie_private TO authenticated;
+CREATE TABLE IF NOT EXISTS homie_private.finance_members (user_id UUID PRIMARY KEY);
+GRANT SELECT ON homie_private.finance_members TO authenticated;
+
+-- Třetí úroveň: Strava › Nakupy › Sladkosti
+CREATE TABLE IF NOT EXISTS druhy (
+  id            BIGSERIAL PRIMARY KEY,
+  nazev         TEXT NOT NULL,
+  kategorie_id  BIGINT NOT NULL REFERENCES osnova(id),
+  created_at    TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE (kategorie_id, nazev)
+);
+
+-- Slovník: co znamená zkratka na účtence. Druh se určuje tady, ne na
+-- položce, takže oprava zařazení platí i zpětně pro všechny nákupy.
+CREATE TABLE IF NOT EXISTS zbozi (
+  id               BIGSERIAL PRIMARY KEY,
+  obchod           TEXT NOT NULL,
+  text_uctenky     TEXT NOT NULL,             -- velkými písmeny bez háčků, viz uloz_uctenku
+  nazev            TEXT NOT NULL,
+  kod              TEXT,                      -- číslo zboží, když ho obchod tiskne
+  druh_id          BIGINT REFERENCES druhy(id) ON DELETE SET NULL,
+  baleni           NUMERIC(10,3) CHECK (baleni > 0),   -- 500 (g), 45 (ks)…
+  baleni_jednotka  TEXT CHECK (baleni_jednotka IN ('g', 'ml', 'ks')),
+  created_at       TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE (obchod, text_uctenky)
+);
+
+CREATE TABLE IF NOT EXISTS uctenky (
+  id          BIGSERIAL PRIMARY KEY,
+  obchod      TEXT NOT NULL,
+  pobocka     TEXT,
+  datum       DATE NOT NULL,
+  cas         TIME,
+  celkem      NUMERIC(12,2) NOT NULL,         -- zaplaceno, po slevách
+  sleva       NUMERIC(12,2) NOT NULL DEFAULT 0,
+  doklad      TEXT NOT NULL,                  -- číslo dokladu, brání dvojímu zápisu
+  foto        TEXT,                           -- cesta v úložišti `uctenky`
+  created_at  TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE (obchod, datum, doklad)
+);
+
+CREATE TABLE IF NOT EXISTS uctenky_polozky (
+  id            BIGSERIAL PRIMARY KEY,
+  uctenka_id    BIGINT NOT NULL REFERENCES uctenky(id) ON DELETE CASCADE,
+  poradi        INTEGER NOT NULL,
+  zbozi_id      BIGINT NOT NULL REFERENCES zbozi(id),
+  kategorie_id  BIGINT NOT NULL REFERENCES osnova(id),  -- kam se zaúčtovala
+  mnozstvi      NUMERIC(10,3) NOT NULL DEFAULT 1 CHECK (mnozstvi > 0),
+  jednotka      TEXT NOT NULL DEFAULT 'ks' CHECK (jednotka IN ('ks', 'kg')),
+  cena          NUMERIC(12,2) NOT NULL,       -- celý řádek před slevou
+  sleva         NUMERIC(12,2) NOT NULL DEFAULT 0,       -- kladně
+  zaplaceno     NUMERIC(12,2) GENERATED ALWAYS AS (cena - sleva) STORED,
+  dph           NUMERIC(4,1),
+  UNIQUE (uctenka_id, poradi)
+);
+
+-- Smazání účtenky smaže i její záznamy v deníku: je to tentýž nákup.
+ALTER TABLE zaznamy ADD COLUMN IF NOT EXISTS uctenka_id BIGINT
+  REFERENCES uctenky(id) ON DELETE CASCADE;
+
+CREATE INDEX IF NOT EXISTS idx_zaznamy_uctenka ON zaznamy(uctenka_id)
+  WHERE uctenka_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_uctenky_datum             ON uctenky(datum);
+CREATE INDEX IF NOT EXISTS idx_uctenky_polozky_zbozi     ON uctenky_polozky(zbozi_id);
+CREATE INDEX IF NOT EXISTS idx_uctenky_polozky_kategorie ON uctenky_polozky(kategorie_id);
+CREATE INDEX IF NOT EXISTS idx_zbozi_druh                ON zbozi(druh_id);
+
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['druhy', 'zbozi', 'uctenky', 'uctenky_polozky'] LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+    EXECUTE format('REVOKE ALL ON public.%I FROM anon, authenticated', t);
+    EXECUTE format('REVOKE ALL ON SEQUENCE public.%I FROM anon', t || '_id_seq');
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO authenticated', t);
+    EXECUTE format('GRANT USAGE ON SEQUENCE public.%I TO authenticated', t || '_id_seq');
+    EXECUTE format('DROP POLICY IF EXISTS finance_member_access ON public.%I', t);
+    EXECUTE format('CREATE POLICY finance_member_access ON public.%I FOR ALL TO authenticated
+      USING (EXISTS (SELECT 1 FROM homie_private.finance_members WHERE user_id = (SELECT auth.uid())))
+      WITH CHECK (EXISTS (SELECT 1 FROM homie_private.finance_members WHERE user_id = (SELECT auth.uid())))', t);
+  END LOOP;
+END $$;
+
+-- Zapíše účtenku, položky, slovník i záznamy v deníku. Buď všechno, nebo nic.
+-- Součet položek musí sedět na haléř, jinak skončí chybou.
+CREATE OR REPLACE FUNCTION uloz_uctenku(p JSONB) RETURNS BIGINT
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = '' AS $$
+DECLARE
+  u BIGINT; z BIGINT; d BIGINT; kat BIGINT; r JSONB; i INTEGER := 0; soucet NUMERIC; txt TEXT;
+  obch TEXT := btrim(p->>'obchod');
+BEGIN
+  INSERT INTO public.uctenky (obchod, pobocka, datum, cas, celkem, doklad)
+  VALUES (obch, p->>'pobocka', (p->>'datum')::date, (p->>'cas')::time,
+          (p->>'celkem')::numeric, p->>'doklad')
+  RETURNING id INTO u;
+
+  FOR r IN SELECT value FROM jsonb_array_elements(p->'polozky') LOOP
+    -- Háčky a mezery účtenky tisknou (a fotky ukazují) pokaždé jinak.
+    txt := regexp_replace(translate(upper(btrim(r->>'text')),
+      'ÁÄČĎÉĚÍĽĹŇÓÖÔŘŠŤÚŮÜÝŽ', 'AACDEEILLNOOORSTUUUYZ'), '\s+', ' ', 'g');
+    i := i + 1; d := NULL; kat := (r->>'kategorie_id')::bigint;
+    IF kat IS NOT NULL AND r->>'druh' IS NOT NULL THEN
+      INSERT INTO public.druhy (nazev, kategorie_id) VALUES (r->>'druh', kat)
+      ON CONFLICT (kategorie_id, nazev) DO UPDATE SET nazev = EXCLUDED.nazev
+      RETURNING id INTO d;
+    END IF;
+    -- Co už ve slovníku je, zůstává: mohlo se to mezitím ručně opravit.
+    INSERT INTO public.zbozi AS s (obchod, text_uctenky, nazev, kod, druh_id, baleni, baleni_jednotka)
+    VALUES (obch, txt, coalesce(r->>'nazev', r->>'text'), r->>'kod', d,
+            (r->>'baleni')::numeric, r->>'baleni_jednotka')
+    ON CONFLICT (obchod, text_uctenky) DO UPDATE SET druh_id = coalesce(s.druh_id, EXCLUDED.druh_id)
+    RETURNING id, druh_id INTO z, d;
+    IF kat IS NULL THEN
+      SELECT kategorie_id INTO kat FROM public.druhy WHERE id = d;
+    END IF;
+    IF kat IS NULL THEN
+      RAISE EXCEPTION 'Položka „%" nemá podkategorii', r->>'text';
+    END IF;
+    INSERT INTO public.uctenky_polozky
+      (uctenka_id, poradi, zbozi_id, kategorie_id, mnozstvi, jednotka, cena, sleva, dph)
+    VALUES (u, i, z, kat, coalesce((r->>'mnozstvi')::numeric, 1), coalesce(r->>'jednotka', 'ks'),
+            (r->>'cena')::numeric, coalesce((r->>'sleva')::numeric, 0), (r->>'dph')::numeric);
+  END LOOP;
+
+  SELECT sum(zaplaceno) INTO soucet FROM public.uctenky_polozky WHERE uctenka_id = u;
+  IF soucet IS DISTINCT FROM (p->>'celkem')::numeric THEN
+    RAISE EXCEPTION 'Položky dávají %, na účtence je %', soucet, p->>'celkem';
+  END IF;
+  UPDATE public.uctenky SET sleva =
+    (SELECT sum(q.sleva) FROM public.uctenky_polozky q WHERE q.uctenka_id = u) WHERE id = u;
+
+  INSERT INTO public.zaznamy (datum, castka, typ, typ_polozky, kategorie_id, kde, poznamka,
+                              penezenka_id, zapsano_dne, uctenka_id)
+  SELECT (p->>'datum')::date, abs(sum(q.zaplaceno)),
+         CASE WHEN sum(q.zaplaceno) < 0 THEN 'prijem' ELSE 'vydaj' END, 'skutecnost',
+         q.kategorie_id, obch,
+         CASE WHEN count(*) <= 3 THEN string_agg(s.nazev, ', ' ORDER BY q.poradi) ELSE 'Nakup' END,
+         (p->>'penezenka_id')::bigint, now(), u
+  FROM public.uctenky_polozky q JOIN public.zbozi s ON s.id = q.zbozi_id
+  WHERE q.uctenka_id = u GROUP BY q.kategorie_id HAVING sum(q.zaplaceno) <> 0;
+  RETURN u;
+END $$;
+REVOKE ALL ON FUNCTION uloz_uctenku(JSONB) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION uloz_uctenku(JSONB) TO authenticated;
+
+-- Fotky: soukromé úložiště, čtou a zapisují jen členové domácnosti.
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES ('uctenky', 'uctenky', FALSE, 10485760, ARRAY['image/jpeg'])
+ON CONFLICT (id) DO NOTHING;
+DROP POLICY IF EXISTS uctenky_foto_clenove ON storage.objects;
+CREATE POLICY uctenky_foto_clenove ON storage.objects FOR ALL TO authenticated
+  USING (bucket_id = 'uctenky' AND EXISTS
+    (SELECT 1 FROM homie_private.finance_members WHERE user_id = (SELECT auth.uid())))
+  WITH CHECK (bucket_id = 'uctenky' AND EXISTS
+    (SELECT 1 FROM homie_private.finance_members WHERE user_id = (SELECT auth.uid())));
